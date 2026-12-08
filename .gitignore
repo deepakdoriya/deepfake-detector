@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+data/
+weights/
+*.pt
+*.pth
+*.tflite
+*.mp4
+*.avi
+*.mp3
+*.wav
+.env
