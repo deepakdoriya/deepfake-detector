@@ -200,18 +200,20 @@ if __name__ == "__main__":
     faces = extractor.extract_from_image("scratch/test_photo.jpg")
     print(f"Found {len(faces)} face(s)")
     for i, face in enumerate(faces):
-        print(f"  Face {i}: conf={face.confidence:.3f}, bbox={face.bbox}, shape={face.crop_rgb.shape}")
+        print(f"Face {i}: conf={face.confidence:.3f}, bbox={face.bbox}, shape={face.crop_rgb.shape}")
         out_bgr = cv2.cvtColor(face.crop_rgb, cv2.COLOR_RGB2BGR)
         cv2.imwrite(f"scratch/crop_{i}.jpg", out_bgr)
 
     vid_res = extractor.extract_from_video("scratch/test_video.mp4")
-print(
-    f"Video: {vid_res.duration_sec}s @ {vid_res.fps:.1f}fps | "
-    f"sampled={vid_res.total_frames_sampled}, with_faces={vid_res.frames_with_faces}, "
-    f"crops={len(vid_res.faces)}"
-)
-if vid_res.faces:
-    print("  First:", vid_res.faces[0].frame_idx, vid_res.faces[0].timestamp_sec, round(vid_res.faces[0].confidence, 3))
-    print("  Last :", vid_res.faces[-1].frame_idx, vid_res.faces[-1].timestamp_sec, round(vid_res.faces[-1].confidence, 3))
+    print(
+        f"Video: {vid_res.duration_sec}s @ {vid_res.fps:.1f}fps | "
+        f"sampled={vid_res.total_frames_sampled}, with_faces={vid_res.frames_with_faces}, "
+        f"crops={len(vid_res.faces)}"
+    )
+    if vid_res.faces:
+        print("First:", vid_res.faces[0].frame_idx, vid_res.faces[0].timestamp_sec,
+               round(vid_res.faces[0].confidence, 3))
+        print("Last :", vid_res.faces[-1].frame_idx, vid_res.faces[-1].timestamp_sec,
+               round(vid_res.faces[-1].confidence, 3))
 
     extractor.close()
