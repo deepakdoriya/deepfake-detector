@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 import mediapipe as mp
+
 from pathlib import Path
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
@@ -186,34 +187,49 @@ if __name__ == "__main__":
     extractor = FaceExtractor()
     print("FaceExtractor initialized cleanly!")
 
-    dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-    res1 = extractor._crop_square_face(dummy, 100, 50, 200, 200)
-    res2 = extractor._crop_square_face(dummy, 0, 0, 100, 140)
+    # dummy = np.zeros((480, 640, 3), dtype=np.uint8)
+    # res1 = extractor._crop_square_face(dummy, 100, 50, 200, 200)
+    # res2 = extractor._crop_square_face(dummy, 0, 0, 100, 140)
 
-    for label, res in [("center", res1), ("corner", res2)]:
-        assert res is not None, f"{label} returned None!"
-        crop, bbox = res
-        print(f"{label}: crop shape = {crop.shape}, clamped bbox = {bbox}")
+    # for label, res in [("center", res1), ("corner", res2)]:
+    #     assert res is not None, f"{label} returned None!"
+    #     crop, bbox = res
+    #     print(f"{label}: crop shape = {crop.shape}, clamped bbox = {bbox}")
 
-    print("Dummy detections:", extractor.extract_from_rgb(dummy))
+    # print("Dummy detections:", extractor.extract_from_rgb(dummy))
 
-    faces = extractor.extract_from_image("scratch/test_photo.jpg")
-    print(f"Found {len(faces)} face(s)")
-    for i, face in enumerate(faces):
-        print(f"Face {i}: conf={face.confidence:.3f}, bbox={face.bbox}, shape={face.crop_rgb.shape}")
-        out_bgr = cv2.cvtColor(face.crop_rgb, cv2.COLOR_RGB2BGR)
-        cv2.imwrite(f"scratch/crop_{i}.jpg", out_bgr)
+    # faces = extractor.extract_from_image("scratch/test_photo.jpg")
+    # print(f"Found {len(faces)} face(s)")
+    # for i, face in enumerate(faces):
+    #     print(f"Face {i}: conf={face.confidence:.3f}, bbox={face.bbox}, shape={face.crop_rgb.shape}")
+    #     out_bgr = cv2.cvtColor(face.crop_rgb, cv2.COLOR_RGB2BGR)
+    #     cv2.imwrite(f"scratch/crop_{i}.jpg", out_bgr)
 
-    vid_res = extractor.extract_from_video("scratch/test_video.mp4")
-    print(
-        f"Video: {vid_res.duration_sec}s @ {vid_res.fps:.1f}fps | "
-        f"sampled={vid_res.total_frames_sampled}, with_faces={vid_res.frames_with_faces}, "
-        f"crops={len(vid_res.faces)}"
-    )
-    if vid_res.faces:
-        print("First:", vid_res.faces[0].frame_idx, vid_res.faces[0].timestamp_sec,
-               round(vid_res.faces[0].confidence, 3))
-        print("Last :", vid_res.faces[-1].frame_idx, vid_res.faces[-1].timestamp_sec,
-               round(vid_res.faces[-1].confidence, 3))
+    # vid_res = extractor.extract_from_video("scratch/test_video.mp4")
+    # print(
+    #     f"Video: {vid_res.duration_sec}s @ {vid_res.fps:.1f}fps | "
+    #     f"sampled={vid_res.total_frames_sampled}, with_faces={vid_res.frames_with_faces}, "
+    #     f"crops={len(vid_res.faces)}"
+    # )
+    # if vid_res.faces:
+    #     print("First:", vid_res.faces[0].frame_idx, vid_res.faces[0].timestamp_sec,
+    #            round(vid_res.faces[0].confidence, 3))
+    #     print("Last :", vid_res.faces[-1].frame_idx, vid_res.faces[-1].timestamp_sec,
+    #            round(vid_res.faces[-1].confidence, 3))
+
+    base = Path("data/stylegan_140k/140k-real-and-fake-faces/real_vs_fake/real-vs-fake/train")
+    for label in ["real", "fake"]:
+        paths = list((base / label).glob("*.jpg"))[:5]
+        for i, p in enumerate(paths):
+            faces = extractor.extract_from_image(p)
+            print(f"{label}[{i}] {p.name}: detected={len(faces)}", end="")
+            if faces:
+                f = faces[0]
+                print(f", conf={f.confidence:.3f}, bbox={f.bbox}")
+                out = cv2.cvtColor(f.crop_rgb, cv2.COLOR_RGB2BGR)
+                cv2.imwrite(f"scratch/140k_{label}_{i}.jpg", out)
+            else:
+                print(" <-- MISSED")
+
 
     extractor.close()

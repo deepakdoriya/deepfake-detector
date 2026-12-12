@@ -1,6 +1,7 @@
-from dataclasses import dataclass
-import numpy as np
 import torch
+import numpy as np
+
+from dataclasses import dataclass
 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 @dataclass
