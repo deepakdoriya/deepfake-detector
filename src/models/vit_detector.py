@@ -29,7 +29,13 @@ class ViTDeepfakeDetector:
 
         self.fake_idx, self.real_idx = self._resolve_label_indices(self.model.config.id2label)
 
-    def _resolve_label_indices(self, id2label: dict[int, str]) -> tuple[int, int]:
+    @staticmethod
+    def _resolve_label_indices(id2label: dict[int, str]) -> tuple[int, int]:
+        """
+            Different models use different conventions for fake or real labelling 
+            so we made a function to resolve the label indices (i.e, which indices means 
+            fake and real)
+        """
         fake_idx, real_idx = None, None
         for idx, label in id2label.items():
             low = label.lower()
@@ -44,6 +50,10 @@ class ViTDeepfakeDetector:
                       batch_size: int = 16,
                       threshold: float = 0.5
     ) -> list[DeepfakePrediction]:
+        """
+            First we divide the images into batches for processing for less load on device
+            (prevents spikes during on long videos), then we 
+        """
         if not crops_rgb: return []
         
         results: list[DeepfakePrediction] = []
@@ -76,13 +86,13 @@ if __name__ == "__main__":
     extractor = FaceExtractor()
     detector = ViTDeepfakeDetector()
 
-    # 1. Photo test
+    #1. Testing on photo
     faces = extractor.extract_from_image("scratch/test_ai.jpg")
     preds = detector.predict_batch([f.crop_rgb for f in faces])
     for i, pred in enumerate(preds):
         print(f"Photo Face {i}: {pred.predicted_label} (fake={pred.fake_prob:.3f}, real={pred.real_prob:.3f})")
 
-    # 2. Video test (all 97 crops batched on GPU!)
+    #2. Testing on video & checking time elapsed
     t0 = time.perf_counter()
     vid = extractor.extract_from_video("scratch/test_video.mp4")
     vid_preds = detector.predict_batch([f.crop_rgb for f in vid.faces])

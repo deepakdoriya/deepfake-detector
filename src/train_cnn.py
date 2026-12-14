@@ -1,16 +1,16 @@
-import random
-import time
-from pathlib import Path
-
-import pandas as pd
 import timm
+import time
 import torch
+import random
+import pandas as pd
 import torch.nn as nn
+
 from PIL import Image
+from tqdm import tqdm
+from pathlib import Path
+from torchvision.transforms import v2
 from sklearn.metrics import accuracy_score, roc_auc_score
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
-from torchvision.transforms import v2
-from tqdm import tqdm
 
 
 class DeepfakeManifestDataset(Dataset):

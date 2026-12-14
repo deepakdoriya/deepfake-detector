@@ -18,10 +18,10 @@ class FaceCrop:
 
 @dataclass
 class VideoExtractionResult:
-    faces: list[FaceCrop]
-    total_frames_sampled: int
-    frames_with_faces: int
-    fps: float
+    faces: list[FaceCrop]               # all the faces across all sampled frames of video 
+    total_frames_sampled: int           # number of frames sampled
+    frames_with_faces: int              # number of sampled frames with faces
+    fps: float                          # fps of video (30, if metadata broken)
     duration_sec: float
 
 class FaceExtractor:
@@ -54,7 +54,21 @@ class FaceExtractor:
     def _crop_square_face(
             self, rgb_image: np.ndarray, x: int, y: int, w: int, h: int
         ) -> tuple[np.ndarray, tuple[int, int, int, int]] | None:
-        
+
+        """
+            First we find the center of face then convert it to a 1:1 square crop
+            add margin to keep jawline, hair border and ear
+            ->in case the square hung off the image we copy the image pixels using cv2
+            so image stays a square without stretching
+            Finally we shrink or enlarge image to output size 224x224 if image is smaller
+            or larger then that
+
+            returns - the croppped image and the coordinates of cropped face (for making
+            green/red boxes around faces to identify which face is fake or real in case
+            of images with multiple faces)
+
+
+        """
         img_h, img_w = rgb_image.shape[:2]
         cx, cy = x + w / 2.0, y + h / 2.0
 
@@ -89,6 +103,12 @@ class FaceExtractor:
             rgb_image: np.ndarray, 
             frame_idx: int | None = None
     ) -> list[FaceCrop] :
+        """
+            We use the Mediapipe blaze face full range model to crop the images
+            and filter out the faces according to thresholds (min face size and min confidence)
+            and then we return  the cropped image, bounding_box, confidence and the frame_index 
+            as a FaceCrop object
+        """
         rgb_contiguous = np.ascontiguousarray(rgb_image, dtype=np.uint8)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_contiguous)
         result = self.detector.detect(mp_image)
@@ -131,6 +151,11 @@ class FaceExtractor:
                            n_max: int = 40,
                            max_dur: float = 120.0,
     ) -> VideoExtractionResult:
+        """
+            first we sample the video frams according to thresholds
+            then we use the extract_from_rgb function to extract the cropped face
+            returns VideoExtraction result object
+        """
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise FileNotFoundError(f"Could not open video: {video_path}")
@@ -186,36 +211,6 @@ class FaceExtractor:
 if __name__ == "__main__":
     extractor = FaceExtractor()
     print("FaceExtractor initialized cleanly!")
-
-    # dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-    # res1 = extractor._crop_square_face(dummy, 100, 50, 200, 200)
-    # res2 = extractor._crop_square_face(dummy, 0, 0, 100, 140)
-
-    # for label, res in [("center", res1), ("corner", res2)]:
-    #     assert res is not None, f"{label} returned None!"
-    #     crop, bbox = res
-    #     print(f"{label}: crop shape = {crop.shape}, clamped bbox = {bbox}")
-
-    # print("Dummy detections:", extractor.extract_from_rgb(dummy))
-
-    # faces = extractor.extract_from_image("scratch/test_photo.jpg")
-    # print(f"Found {len(faces)} face(s)")
-    # for i, face in enumerate(faces):
-    #     print(f"Face {i}: conf={face.confidence:.3f}, bbox={face.bbox}, shape={face.crop_rgb.shape}")
-    #     out_bgr = cv2.cvtColor(face.crop_rgb, cv2.COLOR_RGB2BGR)
-    #     cv2.imwrite(f"scratch/crop_{i}.jpg", out_bgr)
-
-    # vid_res = extractor.extract_from_video("scratch/test_video.mp4")
-    # print(
-    #     f"Video: {vid_res.duration_sec}s @ {vid_res.fps:.1f}fps | "
-    #     f"sampled={vid_res.total_frames_sampled}, with_faces={vid_res.frames_with_faces}, "
-    #     f"crops={len(vid_res.faces)}"
-    # )
-    # if vid_res.faces:
-    #     print("First:", vid_res.faces[0].frame_idx, vid_res.faces[0].timestamp_sec,
-    #            round(vid_res.faces[0].confidence, 3))
-    #     print("Last :", vid_res.faces[-1].frame_idx, vid_res.faces[-1].timestamp_sec,
-    #            round(vid_res.faces[-1].confidence, 3))
 
     base = Path("data/stylegan_140k/140k-real-and-fake-faces/real_vs_fake/real-vs-fake/train")
     for label in ["real", "fake"]:
