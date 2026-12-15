@@ -1,12 +1,12 @@
-import cv2
 import math
-import numpy as np
-
-
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
-from dataclasses import dataclass
-from collections import defaultdict
+
+import cv2
+import numpy as np
+
 from src.face_extractor import FaceCrop, FaceExtractor
 from src.models.cnn_detector import CNNDeepfakeDetector
 from src.models.vit_detector import ViTDeepfakeDetector
@@ -66,9 +66,7 @@ def pool_frame_scores(
     top_k_fraction: float = 0.25,
     min_k: int = 3,
 ) -> float:
-    """
-        Aggregate per-frame peak fake scores into a single video-level score.
-    """
+    """Aggregate per-frame peak fake scores into a single video-level score."""
     if not scores:
         return 0.0
     if pooling == "mean":
@@ -83,9 +81,7 @@ def pool_frame_scores(
 
 
 class DeepfakeAnalyzer:
-    """
-        Unified image & video analyzer combining MediaPipe extraction with CNN/ViT models.
-    """
+    """Unified image & video analyzer combining MediaPipe extraction with CNN/ViT models."""
 
     def __init__(
         self,
@@ -94,6 +90,7 @@ class DeepfakeAnalyzer:
         vit_detector: ViTDeepfakeDetector | None = None,
         cnn_weight: float = 0.65,
         hf_repo_id: str | None = None,
+        vit_hf_repo_id: str | None = None,
     ) -> None:
         if not 0.0 <= cnn_weight <= 1.0:
             raise ValueError(f"cnn_weight must be in [0, 1], got {cnn_weight}")
@@ -103,6 +100,7 @@ class DeepfakeAnalyzer:
         self.vit_detector = vit_detector
         self.cnn_weight = cnn_weight
         self.hf_repo_id = hf_repo_id
+        self.vit_hf_repo_id = vit_hf_repo_id
 
     def get_extractor(self) -> FaceExtractor:
         if self.extractor is None:
@@ -116,8 +114,22 @@ class DeepfakeAnalyzer:
 
     def get_vit_detector(self) -> ViTDeepfakeDetector:
         if self.vit_detector is None:
-            self.vit_detector = ViTDeepfakeDetector()
+            self.vit_detector = ViTDeepfakeDetector(hf_repo_id=self.vit_hf_repo_id)
         return self.vit_detector
+
+    def default_threshold_for(
+        self,
+        model_mode: ModelMode,
+        cnn_weight: float | None = None,
+    ) -> float:
+        if model_mode == "cnn":
+            return float(getattr(self.get_cnn_detector(), "default_threshold", 0.50))
+        if model_mode == "vit":
+            return float(getattr(self.get_vit_detector(), "default_threshold", 0.50))
+        weight = self.cnn_weight if cnn_weight is None else cnn_weight
+        th_c = float(getattr(self.get_cnn_detector(), "default_threshold", 0.50))
+        th_v = float(getattr(self.get_vit_detector(), "default_threshold", 0.50))
+        return round(weight * th_c + (1.0 - weight) * th_v, 3)
 
     def close(self) -> None:
         if self.owns_extractor and self.extractor is not None:
@@ -128,19 +140,22 @@ class DeepfakeAnalyzer:
         self,
         faces: list[FaceCrop],
         model_mode: ModelMode = "ensemble",
-        threshold: float = 0.5,
+        threshold: float | None = None,
         batch_size: int = 32,
         cnn_weight: float | None = None,
     ) -> list[FaceAnalysis]:
-        """
-            Run CNN, ViT, or weighted ensemble inference over extracted FaceCrop objects.
-        """
+        """Run CNN, ViT, or weighted ensemble inference over extracted FaceCrop objects."""
         if not faces:
             return []
         if model_mode not in ("ensemble", "cnn", "vit"):
             raise ValueError(f"Unsupported model_mode: {model_mode}")
 
         weight = self.cnn_weight if cnn_weight is None else cnn_weight
+        active_th = (
+            self.default_threshold_for(model_mode, cnn_weight=weight)
+            if threshold is None
+            else threshold
+        )
         crops_rgb = [f.crop_rgb for f in faces]
 
         cnn_probs: list[float | None] = [None] * len(faces)
@@ -148,13 +163,13 @@ class DeepfakeAnalyzer:
 
         if model_mode in ("ensemble", "cnn"):
             cnn_preds = self.get_cnn_detector().predict_batch(
-                crops_rgb, batch_size=batch_size, threshold=threshold
+                crops_rgb, batch_size=batch_size, threshold=active_th
             )
             cnn_probs = [p.fake_prob for p in cnn_preds]
 
         if model_mode in ("ensemble", "vit"):
             vit_preds = self.get_vit_detector().predict_batch(
-                crops_rgb, batch_size=min(batch_size, 16), threshold=threshold
+                crops_rgb, batch_size=min(batch_size, 16), threshold=active_th
             )
             vit_probs = [p.fake_prob for p in vit_preds]
 
@@ -170,7 +185,7 @@ class DeepfakeAnalyzer:
                 assert c_prob is not None and v_prob is not None
                 fake_p = weight * c_prob + (1.0 - weight) * v_prob
 
-            label = "Fake" if fake_p >= threshold else "Real"
+            label = "Fake" if fake_p >= active_th else "Real"
             analyses.append(
                 FaceAnalysis(
                     face=face,
@@ -187,14 +202,18 @@ class DeepfakeAnalyzer:
         self,
         rgb_image: np.ndarray,
         model_mode: ModelMode = "ensemble",
-        threshold: float = 0.5,
+        threshold: float | None = None,
         max_faces: int = 8,
         cnn_weight: float | None = None,
+        margin: float | None = None,
     ) -> ImageAnalysisResult:
-        """
-            Detect faces in an RGB image and classify each face.
-        """
-        faces = self.get_extractor().extract_from_rgb(rgb_image)[:max_faces]
+        """Detect faces in an RGB image and classify each face."""
+        active_th = (
+            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
+            if threshold is None
+            else threshold
+        )
+        faces = self.get_extractor().extract_from_rgb(rgb_image, margin=margin)[:max_faces]
         if not faces:
             return ImageAnalysisResult(
                 faces=[],
@@ -202,30 +221,30 @@ class DeepfakeAnalyzer:
                 flagged_count=0,
                 predicted_label="No Face Detected",
                 model_mode=model_mode,
-                threshold=threshold,
+                threshold=active_th,
             )
 
         analyses = self.score_crops(
-            faces, model_mode=model_mode, threshold=threshold, cnn_weight=cnn_weight
+            faces, model_mode=model_mode, threshold=active_th, cnn_weight=cnn_weight
         )
         peak_fake = max(a.fake_prob for a in analyses)
-        flagged = sum(1 for a in analyses if a.fake_prob >= threshold)
-        label = "Fake" if peak_fake >= threshold else "Real"
+        flagged = sum(1 for a in analyses if a.fake_prob >= active_th)
+        label = "Fake" if peak_fake >= active_th else "Real"
         return ImageAnalysisResult(
             faces=analyses,
             peak_fake_prob=float(peak_fake),
             flagged_count=flagged,
             predicted_label=label,
             model_mode=model_mode,
-            threshold=threshold,
+            threshold=active_th,
         )
 
     def analyze_video(
         self,
         video_path: str | Path,
-        model_mode: ModelMode = "cnn",
-        threshold: float = 0.5,
-        pooling: PoolingMode = "mean",
+        model_mode: ModelMode = "ensemble",
+        threshold: float | None = None,
+        pooling: PoolingMode = "top_k_mean",
         rate: float = 2.0,
         n_min: int = 16,
         n_max: int = 40,
@@ -233,9 +252,12 @@ class DeepfakeAnalyzer:
         top_n_suspicious: int = 4,
         cnn_weight: float | None = None,
     ) -> VideoAnalysisResult:
-        """
-            Sample frames from video, score all detected faces, and pool across time.
-        """
+        """Sample frames from video, score all detected faces, and pool across time."""
+        active_th = (
+            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
+            if threshold is None
+            else threshold
+        )
         vid = self.get_extractor().extract_from_video(
             video_path, rate=rate, n_min=n_min, n_max=n_max, max_dur=max_dur
         )
@@ -245,7 +267,7 @@ class DeepfakeAnalyzer:
                 predicted_label="No Face Detected",
                 video_fake_prob=0.0,
                 pooling=pooling,
-                threshold=threshold,
+                threshold=active_th,
                 model_mode=model_mode,
                 fps=vid.fps,
                 duration_sec=vid.duration_sec,
@@ -257,7 +279,7 @@ class DeepfakeAnalyzer:
             )
 
         analyses = self.score_crops(
-            vid.faces, model_mode=model_mode, threshold=threshold, cnn_weight=cnn_weight
+            vid.faces, model_mode=model_mode, threshold=active_th, cnn_weight=cnn_weight
         )
 
         by_frame: dict[int, list[FaceAnalysis]] = defaultdict(list)
@@ -282,7 +304,7 @@ class DeepfakeAnalyzer:
         video_fake_prob = pool_frame_scores(
             [fs.peak_fake_prob for fs in timeline], pooling=pooling
         )
-        predicted_label = "Fake" if video_fake_prob >= threshold else "Real"
+        predicted_label = "Fake" if video_fake_prob >= active_th else "Real"
         top_suspicious = sorted(
             analyses, key=lambda a: a.fake_prob, reverse=True
         )[:top_n_suspicious]
@@ -292,7 +314,7 @@ class DeepfakeAnalyzer:
             predicted_label=predicted_label,
             video_fake_prob=float(video_fake_prob),
             pooling=pooling,
-            threshold=threshold,
+            threshold=active_th,
             model_mode=model_mode,
             fps=vid.fps,
             duration_sec=vid.duration_sec,
@@ -307,23 +329,26 @@ class DeepfakeAnalyzer:
 if __name__ == "__main__":
     analyzer = DeepfakeAnalyzer()
     try:
-        img_path = Path("scratch/crop_0.jpg")
-        if img_path.exists():
-            img = cv2.cvtColor(cv2.imread(str(img_path)), cv2.COLOR_BGR2RGB)
-            res = analyzer.analyze_image(img, model_mode="ensemble")
-            print(f"Image {img_path}: {res.predicted_label} (peak={res.peak_fake_prob:.3f})")
+        for img_path in ("scratch/crop_0.jpg", "scratch/test_ai.jpg"):
+            p = Path(img_path)
+            if p.exists():
+                img = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
+                res = analyzer.analyze_image(img, model_mode="cnn")
+                print(
+                    f"Image {p}: {res.predicted_label} "
+                    f"(peak={res.peak_fake_prob:.3f}, th={res.threshold:.3f})"
+                )
 
-        # Quick video check on one unseen Celeb-DF test real & fake video
         celeb_root = Path("data/celeb_df/celeb-df-v2")
         for sample_vid in [
             celeb_root / "YouTube-real/00170.mp4",
             celeb_root / "Celeb-synthesis/id37_id21_0000.mp4",
         ]:
             if sample_vid.exists():
-                v_res = analyzer.analyze_video(sample_vid, model_mode="ensemble")
+                v_res = analyzer.analyze_video(sample_vid, model_mode="cnn")
                 print(
                     f"Video {sample_vid.name}: {v_res.predicted_label} "
-                    f"score={v_res.video_fake_prob:.3f} | "
+                    f"score={v_res.video_fake_prob:.3f} (th={v_res.threshold:.3f}) | "
                     f"frames={v_res.frames_with_faces}/{v_res.total_frames_sampled}"
                 )
     finally:

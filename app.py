@@ -1,27 +1,28 @@
 import os
-import cv2
 import tempfile
+from pathlib import Path
+
+import cv2
 import numpy as np
 import pandas as pd
 import streamlit as st
-
-from pathlib import Path
 from PIL import Image, ImageOps
-from src.face_extractor import FaceCrop, FaceExtractor
+
+from src.explainability import explain_cnn_crop, explain_vit_crop
+from src.face_extractor import FaceExtractor
 from src.models.cnn_detector import CNNDeepfakeDetector
 from src.models.vit_detector import ViTDeepfakeDetector
-from src.explainability import explain_cnn_crop, explain_vit_crop
 from src.video_analyzer import DeepfakeAnalyzer, ModelMode, PoolingMode
 
-st.set_page_config(page_title="Deepfake Forensics Analyzer", page_icon="🔍", layout="wide")
+st.set_page_config(page_title="Deepfake Forensics Analyzer", page_icon=":material/policy:", layout="wide")
 
 
-def _get_hf_repo_id() -> str | None:
-    env_val = os.getenv("HF_CNN_REPO_ID")
+def _get_secret_or_env(key: str) -> str | None:
+    env_val = os.getenv(key)
     if env_val:
         return env_val
     try:
-        return st.secrets.get("HF_CNN_REPO_ID")
+        return st.secrets.get(key)
     except Exception:
         return None
 
@@ -33,12 +34,12 @@ def load_extractor() -> FaceExtractor:
 
 @st.cache_resource(show_spinner="Loading fine-tuned ConvNeXt-Tiny detector...")
 def load_cnn_detector() -> CNNDeepfakeDetector:
-    return CNNDeepfakeDetector(hf_repo_id=_get_hf_repo_id())
+    return CNNDeepfakeDetector(hf_repo_id=_get_secret_or_env("HF_CNN_REPO_ID"))
 
 
-@st.cache_resource(show_spinner="Loading HuggingFace ViT deepfake detector...")
+@st.cache_resource(show_spinner="Loading fine-tuned ViT-Small detector...")
 def load_vit_detector() -> ViTDeepfakeDetector:
-    return ViTDeepfakeDetector()
+    return ViTDeepfakeDetector(hf_repo_id=_get_secret_or_env("HF_VIT_REPO_ID"))
 
 
 def build_analyzer(model_mode: ModelMode, cnn_weight: float) -> DeepfakeAnalyzer:
@@ -62,7 +63,9 @@ def _format_model_breakdown(cnn_prob: float | None, vit_prob: float | None) -> s
     return " | ".join(parts)
 
 
-def _render_gradcam(crop_rgb: np.ndarray, analyzer: DeepfakeAnalyzer, model_mode: ModelMode) -> np.ndarray | None:
+def _render_gradcam(
+    crop_rgb: np.ndarray, analyzer: DeepfakeAnalyzer, model_mode: ModelMode
+) -> np.ndarray | None:
     if model_mode in ("ensemble", "cnn"):
         return explain_cnn_crop(crop_rgb, analyzer.get_cnn_detector(), target_is_fake=True).overlay_rgb
     return explain_vit_crop(crop_rgb, analyzer.get_vit_detector(), target_is_fake=True).overlay_rgb
@@ -70,26 +73,18 @@ def _render_gradcam(crop_rgb: np.ndarray, analyzer: DeepfakeAnalyzer, model_mode
 
 st.title("Deepfake Forensics Analyzer")
 st.caption(
-    "MediaPipe Full-Range Face Extraction -> Fine-Tuned ConvNeXt-Tiny + HuggingFace ViT + Grad-CAM"
+    "MediaPipe Clamped Face Extraction -> Calibrated ConvNeXt-Tiny + ViT-Small + Grad-CAM"
 )
 
 st.sidebar.header("Model & Threshold")
 MODEL_CHOICES: dict[str, ModelMode] = {
-    "Fine-Tuned ConvNeXt-Tiny (Recommended)": "cnn",
-    "Ensemble (CNN + ViT)": "ensemble",
-    "Pretrained ViT-v2 (Baseline)": "vit",
+    "Ensemble (CNN + ViT-Small, Recommended)": "ensemble",
+    "Fine-Tuned ConvNeXt-Tiny": "cnn",
+    "Fine-Tuned ViT-Small": "vit",
 }
 selected_model_label = st.sidebar.selectbox("Detection Model", list(MODEL_CHOICES.keys()), index=0)
 model_mode: ModelMode = MODEL_CHOICES[selected_model_label]
 
-threshold = st.sidebar.slider(
-    "Fake Decision Threshold",
-    min_value=0.10,
-    max_value=0.90,
-    value=0.50,
-    step=0.05,
-    help="Higher = fewer false alarms on compressed media; lower = catches subtler fakes.",
-)
 cnn_weight = 0.65
 if model_mode == "ensemble":
     cnn_weight = st.sidebar.slider(
@@ -98,23 +93,36 @@ if model_mode == "ensemble":
         max_value=1.00,
         value=0.65,
         step=0.05,
-        help="Blend weight between fine-tuned ConvNeXt-Tiny and HuggingFace ViT.",
+        help="Blend weight between fine-tuned ConvNeXt-Tiny and ViT-Small.",
     )
+
+analyzer = build_analyzer(model_mode, cnn_weight)
+calibrated_default = min(0.90, max(0.10, analyzer.default_threshold_for(model_mode, cnn_weight)))
+threshold = st.sidebar.slider(
+    "Fake Decision Threshold",
+    min_value=0.10,
+    max_value=0.90,
+    value=float(round(calibrated_default * 20) / 20),
+    step=0.05,
+    key=f"th_{model_mode}",
+    help="Defaults to checkpoint validation-calibrated Youden's-J threshold.",
+)
 
 show_gradcam = st.sidebar.checkbox("Generate Grad-CAM Heatmaps", value=True)
 
 st.sidebar.header("Image Options")
 max_faces = st.sidebar.slider("Max Faces per Image", min_value=1, max_value=10, value=8, step=1)
-full_frame_fallback = st.sidebar.checkbox(
-    "Full-Frame Portrait Check",
+wider_context = st.sidebar.checkbox(
+    "Wider Portrait Context (margin=0.60)",
     value=False,
-    help="Also scores a full 224x224 image resize (useful on tightly cropped StyleGAN portraits).",
+    help="Includes outer hair, ears, and background boundaries (matches v2 15% wide-margin training crops).",
 )
+active_margin = 0.60 if wider_context else None
 
 st.sidebar.header("Video Options")
 POOLING_CHOICES: dict[str, PoolingMode] = {
-    "Mean Across Frames (Recommended)": "mean",
-    "Top-K Mean": "top_k_mean",
+    "Top-K Mean (Recommended)": "top_k_mean",
+    "Mean Across Frames": "mean",
     "Max Peak Frame": "max",
 }
 selected_pool_label = st.sidebar.selectbox("Temporal Pooling", list(POOLING_CHOICES.keys()), index=0)
@@ -132,7 +140,6 @@ with tab_img:
     if uploaded_img is not None:
         pil_img = ImageOps.exif_transpose(Image.open(uploaded_img)).convert("RGB")
         rgb_img = np.array(pil_img, dtype=np.uint8)
-        analyzer = build_analyzer(model_mode, cnn_weight)
 
         with st.spinner("Detecting faces and analyzing..."):
             res = analyzer.analyze_image(
@@ -141,11 +148,12 @@ with tab_img:
                 threshold=threshold,
                 max_faces=max_faces,
                 cnn_weight=cnn_weight,
+                margin=active_margin,
             )
 
         if not res.faces:
-            st.image(rgb_img, width="stretch")
-            st.warning("No human face detected (minimum size: 40px). Try enabling Full-Frame Portrait Check.")
+            st.image(rgb_img, width="stretch", alt="Uploaded image with no human face detected")
+            st.warning("No human face detected (minimum size: 40px). Please upload a clearer face photo.")
         else:
             if res.predicted_label == "Fake":
                 st.error(
@@ -180,7 +188,12 @@ with tab_img:
 
             left_col, right_col = st.columns([1.6, 1.0])
             with left_col:
-                st.image(annotated, caption="Annotated Detections", width="stretch")
+                st.image(
+                    annotated,
+                    caption="Annotated Detections",
+                    width="stretch",
+                    alt="Uploaded image annotated with fake and real face bounding boxes",
+                )
             with right_col:
                 st.subheader("Scan Summary")
                 st.metric("Faces Analyzed", len(res.faces))
@@ -190,7 +203,8 @@ with tab_img:
                     if model_mode in ("ensemble", "cnn")
                     else analyzer.get_vit_detector().device
                 )
-                st.caption(f"Mode: `{model_mode}` | Device: `{active_dev}`")
+                margin_lbl = "0.60 (wide)" if wider_context else "0.30 (standard)"
+                st.caption(f"Mode: `{model_mode}` | Margin: `{margin_lbl}` | Device: `{active_dev}`")
 
             st.subheader("Per-Face Breakdown & Grad-CAM")
             cols = st.columns(min(len(res.faces), 4))
@@ -200,12 +214,18 @@ with tab_img:
                         item.face.crop_rgb,
                         caption=f"Face #{i + 1} (det {item.face.confidence:.2f})",
                         width="stretch",
+                        alt=f"Aligned 224x224 face crop number {i + 1}",
                     )
                     if show_gradcam:
                         cam_rgb = _render_gradcam(item.face.crop_rgb, analyzer, model_mode)
                         if cam_rgb is not None:
                             cam_lbl = "CNN Grad-CAM" if model_mode in ("ensemble", "cnn") else "ViT Grad-CAM"
-                            st.image(cam_rgb, caption=cam_lbl, width="stretch")
+                            st.image(
+                                cam_rgb,
+                                caption=cam_lbl,
+                                width="stretch",
+                                alt=f"{cam_lbl} saliency overlay for face {i + 1}",
+                            )
                     st.progress(item.fake_prob, text=f"Fake: {item.fake_prob:.1%}")
                     breakdown = _format_model_breakdown(item.cnn_fake_prob, item.vit_fake_prob)
                     if breakdown:
@@ -214,21 +234,6 @@ with tab_img:
                         st.error("FAKE")
                     else:
                         st.success("REAL")
-
-        if full_frame_fallback:
-            img_h, img_w = rgb_img.shape[:2]
-            resized = cv2.resize(rgb_img, (224, 224), interpolation=cv2.INTER_AREA)
-            full_crop = FaceCrop(crop_rgb=resized, bbox=(0, 0, img_w, img_h), confidence=1.0)
-            full_probs = analyzer.score_crops(
-                [full_crop],
-                model_mode=model_mode,
-                threshold=threshold,
-                cnn_weight=cnn_weight,
-            )[0]
-            st.info(
-                f"Full-Frame 224x224 Check: **{full_probs.predicted_label}** "
-                f"(Fake: {full_probs.fake_prob:.1%} | {_format_model_breakdown(full_probs.cnn_fake_prob, full_probs.vit_fake_prob)})"
-            )
 
 with tab_vid:
     uploaded_vid = st.file_uploader(
@@ -245,7 +250,6 @@ with tab_vid:
                 tmp.write(video_bytes)
                 tmp_path = Path(tmp.name)
 
-            analyzer = build_analyzer(model_mode, cnn_weight)
             with st.spinner("Sampling video frames and scoring faces..."):
                 v_res = analyzer.analyze_video(
                     tmp_path,
@@ -258,7 +262,7 @@ with tab_vid:
 
             v_left, v_right = st.columns([1.4, 1.0])
             with v_left:
-                st.video(video_bytes)
+                st.video(video_bytes, alt="Uploaded video preview")
             with v_right:
                 st.subheader("Video Verdict")
                 if v_res.predicted_label == "No Face Detected":
@@ -293,7 +297,7 @@ with tab_vid:
                         for fs in v_res.timeline
                     ]
                 ).set_index("Time (s)")
-                st.line_chart(tl_df)
+                st.line_chart(tl_df, alt="Deepfake probability timeline across sampled video timestamps")
 
             if v_res.top_suspicious:
                 st.subheader("Top Suspicious Frame Crops")
@@ -305,11 +309,18 @@ with tab_vid:
                             item.face.crop_rgb,
                             caption=f"t={ts:.2f}s (frame {item.face.frame_idx})",
                             width="stretch",
+                            alt=f"Suspicious face crop at {ts:.2f} seconds",
                         )
                         if show_gradcam and idx < 2:
                             cam_rgb = _render_gradcam(item.face.crop_rgb, analyzer, model_mode)
                             if cam_rgb is not None:
-                                st.image(cam_rgb, caption="Grad-CAM Focus", width="stretch")
+                                cam_lbl = "CNN Grad-CAM" if model_mode in ("ensemble", "cnn") else "ViT Grad-CAM"
+                                st.image(
+                                    cam_rgb,
+                                    caption=cam_lbl,
+                                    width="stretch",
+                                    alt=f"{cam_lbl} overlay for frame {item.face.frame_idx}",
+                                )
                         st.progress(item.fake_prob, text=f"Fake: {item.fake_prob:.1%}")
                         breakdown = _format_model_breakdown(item.cnn_fake_prob, item.vit_fake_prob)
                         if breakdown:
@@ -319,16 +330,26 @@ with tab_vid:
                 tmp_path.unlink(missing_ok=True)
 
 with tab_bench:
-    st.subheader("Training History & Evaluation Benchmarks")
-    hist_path = Path("reports/cnn_training_history.csv")
-    if hist_path.exists():
-        hist_df = pd.read_csv(hist_path)
-        st.write("**ConvNeXt-Tiny Two-Stage Training Curve**")
-        st.line_chart(hist_df.set_index("epoch")[["train_auc", "val_auc"]])
-        st.dataframe(hist_df, width="stretch")
+    st.subheader("Dataset v2 Sanity Audit, Training History & Benchmarks")
+    audit_path = Path("reports/dataset_v2_sanity_audit.md")
+    if audit_path.exists():
+        st.markdown(audit_path.read_text(encoding="utf-8"))
 
-    report_path = Path("reports/evaluation_report.md")
-    if report_path.exists():
-        st.markdown(report_path.read_text(encoding="utf-8"))
-    else:
-        st.info("Run `python -m src.evaluate` to populate benchmark tables in `reports/evaluation_report.md`.")
+    for title, hist_file in [
+        ("ConvNeXt-Tiny v2 Training Curve", Path("reports/cnn_v2_training_history.csv")),
+        ("ViT-Small v2 Training Curve", Path("reports/vit_v2_training_history.csv")),
+        ("ConvNeXt-Tiny v1 Baseline Curve", Path("reports/cnn_training_history.csv")),
+    ]:
+        if hist_file.exists():
+            hist_df = pd.read_csv(hist_file)
+            st.write(f"**{title}**")
+            st.line_chart(
+                hist_df.set_index("epoch")[["train_auc", "val_auc"]],
+                alt=f"{title} training and validation ROC-AUC across epochs",
+            )
+            st.dataframe(hist_df, width="stretch", alt=f"{title} training metrics table")
+
+    for rep in (Path("reports/evaluation_report_v2.md"), Path("reports/evaluation_report.md")):
+        if rep.exists():
+            st.markdown(rep.read_text(encoding="utf-8"))
+            break

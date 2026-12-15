@@ -3,11 +3,11 @@ __pycache__/
 *.pyc
 .ipynb_checkpoints/
 data/
-weights/
+weights/*
+!weights/blaze_face_full_range.tflite
 scratch/
 *.pt
 *.pth
-*.tflite
 *.mp4
 *.avi
 *.mp3

@@ -52,7 +52,9 @@ def _vit_reshape_transform(tensor: torch.Tensor | tuple[torch.Tensor, ...]) -> t
     tokens = tensor[:, 1:, :]
     grid = math.isqrt(tokens.size(1))
     if grid * grid != tokens.size(1):
-        raise ValueError(f"Expected square patch grid after dropping CLS token, got {tokens.size(1)} tokens")
+        raise ValueError(
+            f"Expected square patch grid after dropping CLS token, got {tokens.size(1)} tokens"
+        )
     spatial = tokens.reshape(tokens.size(0), grid, grid, tokens.size(2))
     return spatial.permute(0, 3, 1, 2).contiguous()
 
@@ -63,7 +65,7 @@ def _render_overlay(
     image_weight: float = 0.55,
 ) -> np.ndarray:
     h, w = grayscale_cam.shape[:2]
-    rgb = np.ascontiguousarray(crop_rgb, dtype=np.uint8)
+    rgb = np.array(crop_rgb, dtype=np.uint8, copy=True)
     if rgb.shape[:2] != (h, w):
         rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
     rgb_float = rgb.astype(np.float32) / 255.0
@@ -77,7 +79,8 @@ def explain_cnn_crop(
     image_weight: float = 0.55,
 ) -> ExplainabilityResult:
     """Generate Grad-CAM attribution overlay on a face crop for ConvNeXt-Tiny."""
-    tensor = cnn_detector.transform(np.ascontiguousarray(crop_rgb, dtype=np.uint8))
+    rgb = np.array(crop_rgb, dtype=np.uint8, copy=True)
+    tensor = cnn_detector.transform(rgb)
     input_tensor = tensor.unsqueeze(0).to(cnn_detector.device)
     target_layers = [cnn_detector.model.stages[-1].blocks[-1]]
     targets = [_BinaryLogitTarget(target_is_fake=target_is_fake)]
@@ -86,7 +89,7 @@ def explain_cnn_crop(
         with GradCAM(model=cnn_detector.model, target_layers=target_layers) as cam:
             grayscale_cam = cam(input_tensor=input_tensor, targets=targets)[0]
 
-    overlay = _render_overlay(crop_rgb, grayscale_cam, image_weight=image_weight)
+    overlay = _render_overlay(rgb, grayscale_cam, image_weight=image_weight)
     return ExplainabilityResult(
         overlay_rgb=overlay,
         heatmap=grayscale_cam.astype(np.float32),
@@ -95,7 +98,7 @@ def explain_cnn_crop(
     )
 
 
-def _resolve_vit_target_layer(hf_model: nn.Module) -> nn.Module:
+def _resolve_hf_vit_target_layer(hf_model: nn.Module) -> nn.Module:
     """Resolve final pre-attention LayerNorm across transformers v4 (encoder.layer) and v5 (layers)."""
     vit_backbone = hf_model.vit
     if hasattr(vit_backbone, "layers"):
@@ -111,19 +114,27 @@ def explain_vit_crop(
     target_is_fake: bool = True,
     image_weight: float = 0.55,
 ) -> ExplainabilityResult:
-    """Generate Grad-CAM attribution overlay on a face crop for HuggingFace ViT."""
-    rgb = np.ascontiguousarray(crop_rgb, dtype=np.uint8)
-    inputs = vit_detector.processor(images=[rgb], return_tensors="pt")
-    input_tensor = inputs["pixel_values"].to(vit_detector.device)
+    """Generate Grad-CAM attribution overlay for fine-tuned timm ViT-Small or legacy HF ViT."""
+    rgb = np.array(crop_rgb, dtype=np.uint8, copy=True)
 
-    wrapped = _HFLogitsWrapper(vit_detector.model)
-    target_layers = [_resolve_vit_target_layer(vit_detector.model)]
-    class_idx = vit_detector.fake_idx if target_is_fake else vit_detector.real_idx
-    targets = [ClassifierOutputTarget(class_idx)]
+    if getattr(vit_detector, "backend", "hf") == "timm":
+        assert vit_detector.transform is not None
+        input_tensor = vit_detector.transform(rgb).unsqueeze(0).to(vit_detector.device)
+        cam_model = vit_detector.model
+        target_layers = [vit_detector.model.blocks[-1].norm1]
+        targets = [_BinaryLogitTarget(target_is_fake=target_is_fake)]
+    else:
+        assert vit_detector.processor is not None
+        inputs = vit_detector.processor(images=[rgb], return_tensors="pt")
+        input_tensor = inputs["pixel_values"].to(vit_detector.device)
+        cam_model = _HFLogitsWrapper(vit_detector.model)
+        target_layers = [_resolve_hf_vit_target_layer(vit_detector.model)]
+        class_idx = vit_detector.fake_idx if target_is_fake else vit_detector.real_idx
+        targets = [ClassifierOutputTarget(class_idx)]
 
     with torch.enable_grad():
         with GradCAM(
-            model=wrapped,
+            model=cam_model,
             target_layers=target_layers,
             reshape_transform=_vit_reshape_transform,
         ) as cam:
