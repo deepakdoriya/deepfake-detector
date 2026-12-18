@@ -208,11 +208,6 @@ class DeepfakeAnalyzer:
         margin: float | None = None,
     ) -> ImageAnalysisResult:
         """Detect faces in an RGB image and classify each face."""
-        active_th = (
-            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
-            if threshold is None
-            else threshold
-        )
         faces = self.get_extractor().extract_from_rgb(rgb_image, margin=margin)[:max_faces]
         if not faces:
             return ImageAnalysisResult(
@@ -221,8 +216,14 @@ class DeepfakeAnalyzer:
                 flagged_count=0,
                 predicted_label="No Face Detected",
                 model_mode=model_mode,
-                threshold=active_th,
+                threshold=0.50 if threshold is None else threshold,
             )
+
+        active_th = (
+            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
+            if threshold is None
+            else threshold
+        )
 
         analyses = self.score_crops(
             faces, model_mode=model_mode, threshold=active_th, cnn_weight=cnn_weight
@@ -253,11 +254,6 @@ class DeepfakeAnalyzer:
         cnn_weight: float | None = None,
     ) -> VideoAnalysisResult:
         """Sample frames from video, score all detected faces, and pool across time."""
-        active_th = (
-            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
-            if threshold is None
-            else threshold
-        )
         vid = self.get_extractor().extract_from_video(
             video_path, rate=rate, n_min=n_min, n_max=n_max, max_dur=max_dur
         )
@@ -267,7 +263,7 @@ class DeepfakeAnalyzer:
                 predicted_label="No Face Detected",
                 video_fake_prob=0.0,
                 pooling=pooling,
-                threshold=active_th,
+                threshold=0.50 if threshold is None else threshold,
                 model_mode=model_mode,
                 fps=vid.fps,
                 duration_sec=vid.duration_sec,
@@ -278,6 +274,11 @@ class DeepfakeAnalyzer:
                 top_suspicious=[],
             )
 
+        active_th = (
+            self.default_threshold_for(model_mode, cnn_weight=cnn_weight)
+            if threshold is None
+            else threshold
+        )
         analyses = self.score_crops(
             vid.faces, model_mode=model_mode, threshold=active_th, cnn_weight=cnn_weight
         )
