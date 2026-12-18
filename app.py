@@ -17,14 +17,17 @@ from src.video_analyzer import DeepfakeAnalyzer, ModelMode, PoolingMode
 st.set_page_config(page_title="Deepfake Forensics Analyzer", page_icon=":material/policy:", layout="wide")
 
 
-def _get_secret_or_env(key: str) -> str | None:
+DEFAULT_HF_REPO = "Unknown1803/deepfake-detector"
+
+
+def _get_secret_or_env(key: str, default: str | None = None) -> str | None:
     env_val = os.getenv(key)
     if env_val:
         return env_val
     try:
-        return st.secrets.get(key)
+        return st.secrets.get(key, default)
     except Exception:
-        return None
+        return default
 
 
 @st.cache_resource(show_spinner="Loading face detector...")
@@ -34,12 +37,16 @@ def load_extractor() -> FaceExtractor:
 
 @st.cache_resource(show_spinner="Loading fine-tuned ConvNeXt-Tiny detector...")
 def load_cnn_detector() -> CNNDeepfakeDetector:
-    return CNNDeepfakeDetector(hf_repo_id=_get_secret_or_env("HF_CNN_REPO_ID"))
+    return CNNDeepfakeDetector(
+        hf_repo_id=_get_secret_or_env("HF_CNN_REPO_ID", DEFAULT_HF_REPO)
+    )
 
 
 @st.cache_resource(show_spinner="Loading fine-tuned ViT-Small detector...")
 def load_vit_detector() -> ViTDeepfakeDetector:
-    return ViTDeepfakeDetector(hf_repo_id=_get_secret_or_env("HF_VIT_REPO_ID"))
+    return ViTDeepfakeDetector(
+        hf_repo_id=_get_secret_or_env("HF_VIT_REPO_ID", DEFAULT_HF_REPO)
+    )
 
 
 def build_analyzer(model_mode: ModelMode, cnn_weight: float) -> DeepfakeAnalyzer:
